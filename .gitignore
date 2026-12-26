@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.log
+.env
+.venv/
+.bootstrap/
+.cache/
+.python/
+__pycache__/
+.pytest_cache/
+*.pyc
+backend/data/
+*.key
+*.sqlite3*
