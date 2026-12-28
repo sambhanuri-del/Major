@@ -9,6 +9,7 @@ class Record(BaseModel):
 
 
 class Entity(Record):
+    folder_id: int | None = None
     kind: str
     value: str
     person_id: str | None = None
@@ -17,6 +18,7 @@ class Entity(Record):
 
 
 class Share(Record):
+    folder_id: int | None = None
     risk_before: int | None = Field(None, ge=0, le=100)
     risk_after: int | None = Field(None, ge=0, le=100)
     verified: bool = False
@@ -32,6 +34,7 @@ class SavedShare(Share):
 
 
 class Event(Record):
+    folder_id: int | None = None
     action: str
     disclosure_id: int | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

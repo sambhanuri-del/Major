@@ -34,13 +34,15 @@ export function Dashboard({
   events,
   ready,
   upload,
-  demo,
+  manage,
+  cards,
 }: {
   ledger: Ledger;
   events: Audit[];
   ready: boolean;
   upload: ReactNode;
-  demo: ReactNode;
+  manage: ReactNode;
+  cards: ReactNode;
 }) {
   const rows = Object.entries(ledger),
     fields = Object.values(ledger).flatMap((s) => s.entities);
@@ -61,13 +63,11 @@ export function Dashboard({
   const pie = Object.entries(counts)
     .map(([name, value]) => ({ name, value }))
     .sort((a, b) => b.value - a.value);
-  const data = rows
-    .slice(-12)
-    .map(([id, s]) => ({
-      id: "#" + id,
-      Before: s.risk_before,
-      After: s.risk_after,
-    }));
+  const data = rows.slice(-12).map(([id, s]) => ({
+    id: "#" + id,
+    Before: s.risk_before,
+    After: s.risk_after,
+  }));
   const feed = events
     .filter((e) => !["audit_read", "ledger_read"].includes(e.action))
     .reverse()
@@ -83,11 +83,12 @@ export function Dashboard({
           <p>Detect sensitive details and see how shared documents connect.</p>
           <div className="row">
             {upload}
-            {demo}
+            {manage}
           </div>
         </div>
         <Mark hero />
       </section>
+      {cards}
       <div className="stats">
         {stats.map(([n, v], i) => {
           const Icon = [FileText, ScanFace, ShieldAlert, EyeOff][i];
@@ -221,11 +222,7 @@ export function Dashboard({
             <time>{date(e.timestamp)}</time>
           </div>
         ))}
-        {!feed.length && (
-          <p>
-            No activity yet. Load the demo to explore three linked documents.
-          </p>
-        )}
+        {!feed.length && <p>No activity yet.</p>}
       </section>
     </>
   );

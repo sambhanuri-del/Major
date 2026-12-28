@@ -1,0 +1,16 @@
+{
+  "explorer.sortOrder": "filesFirst",
+  "files.exclude": {
+    ".vscode": true,
+    ".gitignore": true,
+    "frontend": true,
+    "Start-MosaicGuard.cmd": true,
+    "**/__pycache__": true,
+    "**/.venv": true,
+    "**/.cache": true,
+    "**/.pytest_cache": true,
+    "**/.bootstrap": true,
+    "**/.python": true,
+    "**/*.log": true
+  }
+}

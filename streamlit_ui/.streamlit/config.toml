@@ -1,0 +1,16 @@
+[browser]
+gatherUsageStats = false
+[server]
+address = "127.0.0.1"
+port = 8501
+headless = true
+[theme]
+base = "dark"
+primaryColor = "#7769f7"
+backgroundColor = "#0a1020"
+secondaryBackgroundColor = "#121d33"
+textColor = "#f1f5ff"
+borderColor = "#25334c"
+baseRadius = "0.7rem"
+[client]
+toolbarMode = "minimal"

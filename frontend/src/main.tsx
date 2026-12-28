@@ -12,19 +12,20 @@ import {
   Moon,
   LockKeyhole,
   Menu,
-  Play,
+  FolderClosed,
   Upload,
   X,
   LoaderCircle,
 } from "lucide-react";
 import "@fontsource-variable/inter";
 import "./style.css";
-import { api, Audit, Draft, Ledger, Plan } from "./lib/api";
+import { api, Audit, Draft, Ledger, Plan, Folder } from "./lib/api";
 import { Mark } from "./components/Mark";
 import { Dashboard } from "./pages/Dashboard";
 import { Review } from "./pages/Review";
 import { Records, Graph } from "./pages/Records";
 
+import { Folders, FolderCards } from "./pages/Folders";
 const names = [
   "Dashboard",
   "Upload & Analyse",
@@ -32,6 +33,7 @@ const names = [
   "Mosaic Graph",
   "Ledger",
   "Reports",
+  "Folders",
 ];
 const icons = [
   LayoutDashboard,
@@ -40,9 +42,33 @@ const icons = [
   Network,
   BookOpen,
   Files,
+  FolderClosed,
 ];
 const steps = ["Extracting", "Detecting", "Linking", "Scoring", "Recommending"];
 function App() {
+  const [folders, setFolders] = useState<Folder[]>([]),
+    [selected, select] = useState(0);
+  const choose = (id: number) => {
+    select(id);
+    setPerson("");
+  };
+  const open = (id: number) => {
+    choose(id);
+    go(6);
+  };
+  async function resume(key: string) {
+    try {
+      const d = await api<Draft>("drafts/" + key);
+      const p = await api<Plan>("drafts/" + key + "/review", {
+        actions: d.actions,
+      });
+      setDraft(d);
+      setPlan(p);
+      go(2);
+    } catch (e) {
+      notify(String(e));
+    }
+  }
   const [page, setPage] = useState(0),
     [drawer, setDrawer] = useState(false),
     [light, setLight] = useState(localStorage.theme === "light");
@@ -62,6 +88,7 @@ function App() {
   };
   async function refresh() {
     try {
+      setFolders(await api("folders"));
       setLedger(await api("ledger"));
       setEvents(await api("audit"));
       setReady(true);
@@ -82,36 +109,28 @@ function App() {
     localStorage.theme = light ? "light" : "dark";
     document.documentElement.classList.toggle("light", light);
   }, [light]);
-  async function start(file?: File) {
+  async function start(file: File) {
     if (busy) return;
-    setBusy(file?.name || "Preparing demo case");
+    if (!selected) return notify("Choose a folder first");
+    setBusy(file.name);
     setStep(0);
     const timer = setInterval(() => setStep((s) => Math.min(4, s + 1)), 650);
     try {
-      let d: Draft, p: Plan;
-      if (file) {
-        const form = new FormData();
-        form.append("file", file);
-        d = await api(
-          "analyse" +
-            (person ? "?person_id=" + encodeURIComponent(person) : ""),
-          form,
-        );
-        p = await api("drafts/" + d.id + "/review", { actions: d.actions });
-      } else {
-        const demo = await api<{ draft: Draft; plan: Plan }>("demo", {});
-        d = demo.draft;
-        p = demo.plan;
-      }
+      const form = new FormData();
+      form.append("file", file);
+      const d = await api<Draft & { plan: Plan }>(
+        "folders/" +
+          selected +
+          "/documents" +
+          (person ? "?person_id=" + encodeURIComponent(person) : ""),
+        form,
+      );
+      const p = d.plan;
       setDraft(d);
       setPlan(p);
       setPerson("");
       go(2);
-      notify(
-        file
-          ? "Analysis complete"
-          : "Demo ready · Two letters recorded. Review the bill.",
-      );
+      notify("Analysis complete");
       await refresh();
     } catch (e) {
       notify(String(e));
@@ -120,11 +139,35 @@ function App() {
       setBusy("");
     }
   }
-  const demo = (
-    <button className="secondary" onClick={() => start()}>
-      <Play size={16} />
-      Load Demo Case
+  const manage = (
+    <button className="secondary" onClick={() => open(0)}>
+      <FolderClosed size={16} />
+      Folders
     </button>
+  );
+  const filter = (
+    <label className="row">
+      Folder{" "}
+      <select
+        aria-label="Folder"
+        value={selected}
+        onChange={(e) => choose(+e.target.value)}
+      >
+        <option value="">
+          {page === 1 ? "Choose a folder" : "All folders"}
+        </option>
+        {folders.map((f) => (
+          <option key={f.id} value={f.id}>
+            {f.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const scoped = Object.fromEntries(
+    Object.entries(ledger).filter(
+      ([, s]) => !selected || s.folder_id === selected,
+    ),
   );
   const upload = (
     <button className="primary" onClick={() => go(1)}>
@@ -133,7 +176,7 @@ function App() {
     </button>
   );
   const subjects = new Map<string, string>();
-  for (const s of Object.values(ledger))
+  for (const s of Object.values(scoped))
     for (const e of s.entities)
       if (e.person_id && !e.person_id.startsWith("demo-"))
         subjects.set(
@@ -162,7 +205,7 @@ function App() {
             <button
               key={n}
               className={page === i ? "active" : ""}
-              onClick={() => go(i)}
+              onClick={() => (i === 6 ? open(0) : go(i))}
             >
               <Icon size={19} />
               {n}
@@ -204,11 +247,21 @@ function App() {
           animate={{ opacity: 1, y: 0 }}
         >
           {page === 0 && (
-            <Dashboard {...{ ledger, events, ready, upload, demo }} />
+            <Dashboard
+              {...{
+                ledger,
+                events: events.filter((e) => e.folder_id),
+                ready,
+                upload,
+                manage,
+              }}
+              cards={<FolderCards folders={folders} open={open} />}
+            />
           )}
           {page === 1 && (
             <section className="card centered">
               <h2>Analyse a document</h2>
+              {filter}
               <p>
                 Review one person at a time. Uploading does not create a
                 disclosure.
@@ -227,6 +280,7 @@ function App() {
                 <input
                   className="sr-only"
                   type="file"
+                  disabled={!selected}
                   accept=".pdf,.jpg,.jpeg,.png,.txt"
                   onChange={(e) => {
                     if (e.target.files?.[0]) start(e.target.files[0]);
@@ -248,7 +302,7 @@ function App() {
                   ))}
                 </select>
               </label>
-              <div className="row justify-center mt-6">{demo}</div>
+              <div className="row justify-center mt-6">{manage}</div>
             </section>
           )}
           {page === 2 &&
@@ -257,6 +311,7 @@ function App() {
                 key={draft.id}
                 {...{ draft, plan, notify }}
                 done={() => {
+                  choose(draft.folder_id);
                   setDraft(undefined);
                   refresh();
                   go(5);
@@ -268,12 +323,23 @@ function App() {
                 <h2>No document in review</h2>
                 <div className="row justify-center">
                   {upload}
-                  {demo}
+                  {manage}
                 </div>
               </section>
             ))}
-          {page === 3 && <Graph notify={notify} />}
-          {page >= 4 && <Records ledger={ledger} reports={page === 5} />}
+          {[3, 4, 5].includes(page) && filter}
+          {page === 3 && (
+            <Graph key={selected} folder={selected} notify={notify} />
+          )}
+          {(page === 4 || page === 5) && (
+            <Records ledger={scoped} reports={page === 5} />
+          )}
+          {page === 6 && (
+            <Folders
+              {...{ folders, selected, open, refresh, notify, resume }}
+              upload={() => go(1)}
+            />
+          )}
           <footer>
             Risk scores are estimates from a synthetic population. They cannot
             guarantee anonymity.

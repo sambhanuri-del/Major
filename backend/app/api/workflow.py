@@ -1,6 +1,6 @@
 """Single-user local review API. Only explicit shares enter the disclosure ledger."""
-from collections import OrderedDict
-from dataclasses import dataclass
+from base64 import b64encode
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from threading import RLock
@@ -14,11 +14,12 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.database import Database
-from app.models.tables import Export
+from app.models.tables import Export, Document
 from app.schemas.document import Analysis
 from app.schemas.ledger import Event, Share
 from app.services import ledger_service as ledger
-from app.services.demo_service import documents
+from app.services import folders
+from app.services.folders import Draft, FolderInput
 from app.services.entity_service import Link, mosaic_graph, resolve
 from app.services.pii_service import analyse
 from app.services.recommender_service import recommend
@@ -30,111 +31,158 @@ from app.services.report_service import report
 from app.services.risk_service import Population
 
 router = APIRouter(prefix="/api")
+cases = APIRouter()
 Action = Literal["keep", "redact", "generalise", "pseudonymise"]
 MIME = {"pdf": "application/pdf", "png": "image/png", "txt": "text/plain"}
 
 
 class Review(BaseModel):
     actions: list[Action]
-    threshold: int = Field(32, ge=0, le=100)
+    include_other_folders: bool = False
+    threshold: int | None = Field(None, ge=0, le=100)
 
 
 class Release(Review):
     recipient: str = Field(min_length=1, max_length=200)
-    purpose: str = Field(min_length=1, max_length=1000)
-
-
-@dataclass
-class Draft:
-    filename: str
-    raw: bytes
-    analysis: Analysis
-    link: Link
-    initial: list[Action]
+    purpose: str | None = None
 
 
 class Workspace:
-    """Bound in-memory uploads. Persistent outputs are encrypted separately."""
+    """Keep draft files encrypted until verification and commit."""
     def __init__(self, db: Database, settings: Settings):
         self.db = db
         self.settings = settings
         self.population = Population(db)
-        self.drafts: OrderedDict[str, Draft] = OrderedDict()
         self.lock = RLock()
 
-    def log(self, action: str, number: int | None = None) -> None:
+    def log(self, action: str, number: int | None = None, folder_id: int | None = None) -> None:
         with Session(self.db.engine) as session, session.begin():
-            ledger.audit(self.db, session, Event(action=action, disclosure_id=number))
+            ledger.audit(self.db, session, Event(action=action, disclosure_id=number, folder_id=folder_id))
 
     def get(self, key: str) -> Draft:
-        with self.lock:
-            if key not in self.drafts:
-                raise HTTPException(404, "Draft expired or already shared")
-            return self.drafts[key]
+        return folders.get_draft(self.db, key)
 
-    def stage(self, filename: str, raw: bytes, subject: str | None = None,
-              demo: bool = False) -> dict:
+    def stage(self, folder_id: int, filename: str, raw: bytes, subject: str | None = None) -> dict:
+        case = folders.get_case(self.db, folder_id)
         result = analyse(filename, raw, self.settings)
         names = [f.value for f in result.findings if f.kind == "PERSON"]
-        shares = ledger.history(self.db)
-        if subject and not demo and not any(e.person_id == subject for s in shares.values() for e in s.entities):
-            raise ValueError("Unknown subject")
-        if len(set(names)) > 1 and not demo:
-            raise ValueError("Multiple names detected. Review a single subject per document.")
-        candidates = {i: s for i, s in shares.items() if any(
-            e.person_id == subject if demo else not (e.person_id or "").startswith("demo-")
-            for e in s.entities)}
-        link = resolve(names[0] if names else "", candidates)
-        if subject and not (demo and link.matched):
-            link = Link(person_id=subject, matched=True, confidence=1,
-                        reason="Known fictional subject" if demo else "Subject selected by reviewer")
-        initial = ["redact" if demo and f.kind not in {"AGE", "JOB_TITLE", "PIN"} else "keep"
-                   for f in result.findings]
-        key = uuid4().hex
+        if len(set(names)) > 1:
+            raise ValueError("Review a single subject per document.")
         with self.lock:
-            self.drafts[key] = Draft(filename, raw, result, link, initial)
-            if len(self.drafts) > 12:
-                self.drafts.popitem(last=False)
-        self.log("analysed")
-        return {"id": key, "filename": filename, "analysis": result, "link": link, "actions": initial}
+            shares, _ = folders.snapshot(self.db, folder_id)
+            link = resolve(names[0] if names else "", shares)
+            if subject:
+                if not any(e.person_id == subject for s in shares.values() for e in s.entities):
+                    raise ValueError("Unknown subject in this folder")
+                link = Link(person_id=subject, matched=True, confidence=1, reason="Selected by reviewer")
+            initial = ["redact" if f.kind == "PERSON" else "keep" for f in result.findings]
+            draft = Draft(folder_id=folder_id, filename=filename, content=b64encode(raw).decode(),
+                          analysis=result, link=link, initial=initial)
+            key = uuid4().hex
+            plan = self.evaluate(key, draft, Review(actions=initial))
+            with Session(self.db.engine) as session, session.begin():
+                session.add(Document(folder_id=folder_id, key=key,
+                    created=datetime.now(timezone.utc).isoformat(),
+                    upload_score=plan.before.cumulative.score,
+                    payload=self.db.cipher.encrypt(draft.model_dump_json().encode())))
+                ledger.audit(self.db, session, Event(action="analysed", folder_id=folder_id))
+            return {**draft.public(key, case), "plan":plan}
 
-    def evaluate(self, draft: Draft, review: Review):
+    def evaluate(self, key: str, draft: Draft, review: Review):
+        fid = draft.folder_id
+        case = folders.get_case(self.db, fid)
         subject = draft.link.person_id
-        items = decisions(draft.analysis, review.actions, subject)
-        return recommend(self.population, subject, items, ledger.history(self.db), review.threshold)
+        items = draft.items(review.actions)
+        shares, _ = folders.snapshot(self.db, fid, key)
+        warnings = []
+        if review.include_other_folders:
+            names = [e.value for e in items if e.kind == "PERSON"]
+            shares, warnings = folders.cross_history(self.db, fid, subject, names, shares)
+        limit = case.threshold if review.threshold is None else min(review.threshold, case.threshold)
+        plan = recommend(self.population, subject, items, shares, limit, fid)
+        plan.warnings = warnings
+        return plan
 
     def finish(self, key: str, review: Review, release: bool) -> tuple[bytes, str, int | None]:
-        """Serialize risk checks and commits to avoid stale ledger decisions."""
+        """Commit in upload order so pending decisions cannot become false history."""
         with self.lock:
             draft = self.get(key)
-            plan = self.evaluate(draft, review)
-            if release and plan.before.cumulative.score > review.threshold:
-                raise HTTPException(409, "Selected actions exceed threshold. Review recommendations.")
-            items = decisions(draft.analysis, review.actions, draft.link.person_id)
+            fid = draft.folder_id
+            case = folders.get_case(self.db, fid)
+            if release and any(row["draft"] for row in folders.snapshot(self.db, fid, key)[1]):
+                raise HTTPException(409, "Review earlier pending documents in this folder first.")
+            local = self.evaluate(key, draft, review.model_copy(update={"include_other_folders":False}))
+            limit = min(case.threshold, review.threshold if review.threshold is not None else 100)
+            if release and local.before.cumulative.score > limit:
+                raise HTTPException(409, "Selected actions exceed the folder threshold.")
+            items = draft.items(review.actions)
             data, ext = render(draft.raw, Path(draft.filename).suffix.lower()[1:], draft.analysis, items)
             failed = verify(data, ext, items, self.settings)
-            self.log("verification_failed" if failed else "verified")
+            self.log("verification_failed" if failed else "verified", folder_id=fid)
             if failed:
                 raise HTTPException(422, {"original_values_still_detected": failed})
             if not release:
-                self.log("previewed")
+                self.log("previewed", folder_id=fid)
                 return data, ext, None
             assert isinstance(review, Release)
-            before = self.evaluate(draft, Review(actions=draft.initial)).before.cumulative.score
-            share = Share(filename=draft.filename, recipient=review.recipient, purpose=review.purpose,
-                          output_sha256=sha256(data).hexdigest(), entities=items, verified=True,
-                          risk_before=before, risk_after=plan.before.cumulative.score)
-            number = ledger.record_share(self.db, share, data)
-            del self.drafts[key]
+            before = self.evaluate(key, draft, Review(actions=draft.initial)).before.cumulative.score
+            share = Share(folder_id=fid, filename=draft.filename, recipient=review.recipient,
+                          purpose=case.purpose, output_sha256=sha256(data).hexdigest(),
+                          entities=items, verified=True, risk_before=before,
+                          risk_after=local.before.cumulative.score)
+            number = ledger.record_share(self.db, share, data, key)
             return data, ext, number
 
 
-@router.post("/analyse")
-def upload(request: Request, file: UploadFile, person_id: str | None = None) -> dict:
-    """Optionally link an anonymous document to a previously reviewed subject."""
+@cases.post("/folders")
+def create_folder(request: Request, data: FolderInput):
+    db = request.app.state.db
+    return folders.summary(db, folders.create(db, data))
+
+
+@cases.get("/folders")
+def list_folders(request: Request):
+    db = request.app.state.db
+    return [folders.summary(db, fid) for fid in folders.ids(db)]
+
+
+@cases.get("/folders/{folder_id}")
+def folder(request: Request, folder_id: int):
+    return folders.summary(request.app.state.db, folder_id)
+
+
+@cases.post("/folders/{folder_id}/documents")
+def upload(request: Request, folder_id: int, file: UploadFile, person_id: str | None = None):
     work = request.app.state.work
-    return work.stage(Path(file.filename or "").name, file.file.read(work.settings.max_upload_mb*1024**2+1),
-                      person_id)
+    return work.stage(folder_id, Path(file.filename or "").name,
+                      file.file.read(work.settings.max_upload_mb*1024**2+1), person_id)
+
+
+@cases.get("/folders/{folder_id}/risk-timeline")
+def timeline(request: Request, folder_id: int):
+    return folders.snapshot(request.app.state.db, folder_id)[1]
+
+
+@cases.get("/folders/{folder_id}/graph")
+def case_graph(request: Request, folder_id: int):
+    request.app.state.work.log("graph_read", folder_id=folder_id)
+    shares, _ = folders.snapshot(request.app.state.db, folder_id)
+    return nx.node_link_data(mosaic_graph(shares), edges="links")
+
+
+@cases.get("/folders/{folder_id}/report")
+def case_report(request: Request, folder_id: int):
+    data = folders.folder_report(request.app.state.db, folder_id)
+    request.app.state.work.log("folder_report", folder_id=folder_id)
+    return Response(data, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="folder-{folder_id}.pdf"'})
+
+
+@router.get("/drafts/{key}")
+def resume(request: Request, key: str):
+    work = request.app.state.work
+    draft = work.get(key)
+    return draft.public(key, folders.get_case(work.db, draft.folder_id))
 
 
 @router.get("/drafts/{key}/source")
@@ -142,7 +190,7 @@ def source(request: Request, key: str) -> Response:
     work = request.app.state.work
     draft = work.get(key)
     ext = Path(draft.filename).suffix.lower()[1:]
-    work.log("viewed_source")
+    work.log("viewed_source", folder_id=draft.folder_id)
     return Response(draft.raw, media_type=MIME.get(ext, "image/jpeg"))
 
 
@@ -153,7 +201,7 @@ def page_image(request: Request, key: str, index: int) -> Response:
     draft = work.get(key)
     if not 0 <= index < len(draft.analysis.pages):
         raise HTTPException(404, "Unknown page")
-    work.log("viewed_page")
+    work.log("viewed_page", folder_id=draft.folder_id)
     if draft.filename.lower().endswith(".pdf"):
         with pdf.open(stream=draft.raw, filetype="pdf") as doc:
             page = doc[index]
@@ -171,8 +219,9 @@ def page_image(request: Request, key: str, index: int) -> Response:
 @router.post("/drafts/{key}/review")
 def simulate(request: Request, key: str, review: Review):
     work = request.app.state.work
-    plan = work.evaluate(work.get(key), review)
-    work.log("simulated")
+    draft = work.get(key)
+    plan = work.evaluate(key, draft, review)
+    work.log("simulated", folder_id=draft.folder_id)
     return plan
 
 
@@ -189,8 +238,8 @@ def share(request: Request, key: str, review: Release) -> dict:
 
 
 @router.get("/ledger")
-def disclosures(request: Request):
-    return ledger.history(request.app.state.db)
+def disclosures(request: Request, folder_id: int | None = None):
+    return {i:s for i,s in ledger.history(request.app.state.db, folder_id).items() if not any((e.person_id or "").startswith("demo-") for e in s.entities)}
 
 
 @router.get("/audit")
@@ -204,7 +253,7 @@ def events(request: Request):
 def graph(request: Request) -> dict:
     work = request.app.state.work
     work.log("graph_read")
-    return nx.node_link_data(mosaic_graph(ledger.history(work.db)), edges="links")
+    return nx.node_link_data(mosaic_graph(disclosures(request)), edges="links")
 
 
 @router.get("/ledger/{number}/{kind}")
@@ -226,23 +275,9 @@ def download(request: Request, number: int, kind: Literal["report", "output"]) -
         ext = Path(saved.filename).suffix.lower()[1:]
         if ext in ("jpeg", "jpg"):
             ext = "png"
-    work.log(kind+"_downloaded", number)
+    work.log(kind+"_downloaded", number, saved.folder_id)
     return Response(data, media_type=MIME[ext], headers={
         "Content-Disposition": f'attachment; filename="mosaic-{kind}-{number}.{ext}"'})
 
 
-@router.post("/demo")
-def demo(request: Request) -> dict:
-    """Record two synthetic releases, leaving the third open for human review."""
-    work = request.app.state.work
-    subject = "demo-" + uuid4().hex
-    opened = []
-    for filename, raw in documents():
-        draft = work.stage(filename, raw, subject, demo=True)
-        if filename.endswith(".pdf"):
-            release = Release(actions=draft["actions"], recipient="MosaicGuard demo",
-                              purpose="Synthetic training case", threshold=100)
-            opened.append(work.finish(draft["id"], release, True)[2])
-    plan = work.evaluate(work.get(draft["id"]), Review(actions=draft["actions"]))
-    work.log("demo_loaded")
-    return {"disclosures": opened, "draft": draft, "plan": plan}
+router.include_router(cases)

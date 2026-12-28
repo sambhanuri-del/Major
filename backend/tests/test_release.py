@@ -76,10 +76,20 @@ def test_demo(tmp_path: Path) -> None:
     settings = Settings(data_dir=tmp_path, population_size=20000, seed=42)
     with TestClient(create_app(settings)) as client:
         assert client.get("/openapi.json").is_success
-        case = client.post("/api/demo").json()
+        fid = client.post("/folders", json=dict(name="Health Insurance",purpose="Claim",recipient_type="Insurer")).json()["id"]
+        for filename, raw in documents():
+            response = client.post(f"/folders/{fid}/documents", files={"file":(filename,raw)})
+            assert response.is_success, response.text
+            draft = response.json()
+            case = dict(draft=draft, plan=draft["plan"])
+            if filename.endswith(".pdf"):
+                receipt = client.post("/api/drafts/"+draft["id"]+"/share", json=dict(
+                    actions=[e["action"] for e in draft["plan"]["proposed"]],recipient="Reviewer"))
+                assert receipt.is_success, receipt.text
         assert case["draft"]["link"]["confidence"] == .96
         assert case["plan"]["before"]["cumulative"]["score"] == 92
-        assert case["plan"]["after"]["score"] == 28
+        assert case["plan"]["after"]["score"] == 32
+        assert [r["upload"] for r in client.get(f"/folders/{fid}/risk-timeline").json()] == [25,55,92]
         path = "/api/drafts/" + case["draft"]["id"]
         payload = dict(actions=case["draft"]["actions"], recipient="Reviewer", purpose="Test")
         assert client.post(path+"/share", json=payload).status_code == 409
@@ -98,16 +108,17 @@ def test_demo(tmp_path: Path) -> None:
         assert digest == receipt["sha256"]
         with pdf.open(stream=client.get(path+"/report").content, filetype="pdf") as report:
             text = report[0].get_text()
-            assert digest in text and "92 before / 28 after" in text
+            assert digest in text and "92 before / 32 after" in text
             assert "500081" not in text and "PIN" in text
 
 
 def test_txt(tmp_path: Path) -> None:
     with TestClient(create_app(Settings(data_dir=tmp_path, population_size=50))) as client:
-        assert client.post("/api/analyse", files={"file": ("bad.exe", b"no")}).status_code == 422
+        fid = client.post("/folders", json=dict(name="Private",purpose="Review",recipient_type="Other",threshold=100)).json()["id"]
+        assert client.post(f"/folders/{fid}/documents", files={"file": ("bad.exe", b"no")}).status_code == 422
         tokens = []
         for name in ("Ravi Kumar Reddy", "R. K. Reddy"):
-            draft = client.post("/api/analyse", files={"file": ("a.txt", f"Name: {name}\nAge: 34")}).json()
+            draft = client.post(f"/folders/{fid}/documents", files={"file": ("a.txt", f"Name: {name}\nAge: 34")}).json()
             path = "/api/drafts/" + draft["id"]
             payload = dict(actions=["pseudonymise", "generalise"], threshold=100,
                            recipient="Reviewer", purpose="Test")
@@ -118,7 +129,7 @@ def test_txt(tmp_path: Path) -> None:
             assert client.post(path+"/share", json=payload).is_success
         assert tokens[0] == tokens[1]
         file = ("a.txt", b"user@example.org\nuser@example.org")
-        draft = client.post("/api/analyse", files={"file": file}).json()
+        draft = client.post(f"/folders/{fid}/documents", files={"file": file}).json()
         payload["actions"] = ["keep", "redact"]
         response = client.post("/api/drafts/"+draft["id"]+"/share", json=payload)
         assert response.status_code == 422

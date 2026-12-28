@@ -65,12 +65,14 @@ class Population:
             kind, value = "PREFIX", value[:3]
         return self.index.get((kind, value.casefold()))
 
-    def score(self, fields: Iterable[Entity]) -> Risk:
+    def score(self, fields: Iterable[Entity], folder_id: int | None = None) -> Risk:
         """Intersection cannot increase k. Additional warning floors cannot decrease."""
         matches = self.people
         floors = [0]
         used, other = set(), set()
         for item in fields:
+            if folder_id is not None and item.folder_id != folder_id:
+                continue
             value = visible(item)
             if value is None:
                 continue
@@ -88,12 +90,12 @@ class Population:
                 # Direct IDs and unsupported values must not look safe just
                 # because the reference data has no corresponding column.
                 weight = RARITY.get(item.kind)
-                floor = 100 if weight is None else round(80 * weight)
+                floor = 100 if weight is None else round(79 * weight)
                 if item.action == "generalise" and item.kind in ("DOB", "ADDRESS"):
                     floor = 28
                 floors.append(floor)
         k = len(matches)
-        uniqueness = 0 if not used else 100 if not k else round(92 / (1 + .55 * math.log(k)))
+        uniqueness = 0 if not used else 100 if not k else round(92 / (1 + .46 * math.log(k)))
         score = max(uniqueness, *floors)
         labels = " + ".join(sorted(used)) or "No modelled filters"
         message = f"Synthetic estimate only. {labels} leaves {k:,} of {len(self.people):,} people."
@@ -104,16 +106,18 @@ class Population:
         return Risk(k=k, score=score, explanation=message)
 
     def compare(self, person_id: str, current: list[Entity],
-                shares: dict[int, SavedShare]) -> Comparison:
+                shares: dict[int, SavedShare], folder_id: int | None = None) -> Comparison:
         """Compare a single person's proposed release with their ledger."""
         if any(e.person_id not in (None, person_id) for e in current):
             raise ValueError("Review one person at a time")
+        if folder_id is not None:
+            shares = {i:s for i,s in shares.items() if s.folder_id == folder_id}
         prior = prior_fields(person_id, shares)
         old = [item for items in prior.values() for item in items]
-        document = self.score(current)
-        cumulative = self.score(old + current)
+        document = self.score(current, folder_id)
+        cumulative = self.score(old + current, folder_id)
         if prior:
             ids = ", ".join(f"#{i}" for i in prior)
             cumulative.explanation += f" With document(s) {ids}, matches change from {document.k:,} to {cumulative.k:,}."
-        return Comparison(document=document, previous=self.score(old), cumulative=cumulative,
+        return Comparison(document=document, previous=self.score(old, folder_id), cumulative=cumulative,
                           linked_documents=list(prior))

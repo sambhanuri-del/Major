@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from app.api.workflow import Workspace, router as workflow
+from app.api.workflow import Workspace, cases, router as workflow
 from app.api.status import router
 from app.config import ROOT, Settings
 from fastapi.staticfiles import StaticFiles
@@ -25,6 +25,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     server = FastAPI(title="MosaicGuard", lifespan=lifespan)
     server.include_router(router)
     server.include_router(workflow)
+    server.include_router(cases, include_in_schema=False)
 
     @server.exception_handler(ValueError)
     async def invalid(request: Request, error: ValueError) -> JSONResponse:

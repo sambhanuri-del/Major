@@ -8,6 +8,7 @@ from app.services.risk_service import Population, Comparison, Risk
 
 
 class Plan(BaseModel):
+    warnings: list[str] = []
     before: Comparison
     after: Risk
     proposed: list[Entity]
@@ -40,11 +41,11 @@ LOSS = {"keep": 0, "generalise": .35, "pseudonymise": .5, "redact": 1}
 
 
 def recommend(population: Population, person_id: str, current: list[Entity],
-              shares: dict[int, SavedShare], threshold: int) -> Plan:
+              shares: dict[int, SavedShare], threshold: int, folder_id: int | None = None) -> Plan:
     """Choose risk reduction per unit of lost utility, then undo redundant edits."""
     if not 0 <= threshold <= 100:
         raise ValueError("Threshold must be between 0 and 100")
-    before = population.compare(person_id, current, shares)
+    before = population.compare(person_id, current, shares, folder_id)
     proposed = current.copy()
     risk = before.cumulative
     groups: dict[tuple[str, str, str], list[int]] = {}
@@ -53,7 +54,7 @@ def recommend(population: Population, person_id: str, current: list[Entity],
             groups.setdefault((item.kind, item.value.casefold(), item.action), []).append(i)
 
     def evaluate(items: list[Entity]) -> Risk:
-        return population.compare(person_id, items, shares).cumulative
+        return population.compare(person_id, items, shares, folder_id).cumulative
 
     edits = []
     possible = before.previous.score <= threshold

@@ -24,6 +24,12 @@ def initialize(settings: Settings) -> Database:
     engine = create_engine(URL.create("sqlite", database=str(path)))
     try:
         Base.metadata.create_all(engine)
+        # Older disclosures remain unassigned and cannot enter a new case.
+        with engine.begin() as conn:
+            for table in ("disclosures", "audit"):
+                columns = conn.exec_driver_sql(f"PRAGMA table_info({table})")
+                if "folder_id" not in {column[1] for column in columns}:
+                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN folder_id INTEGER")
         with Session(engine) as session, session.begin():
             state = session.get(Installation, 1)
             count = session.scalar(select(func.count()).select_from(Resident))

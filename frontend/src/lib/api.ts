@@ -7,6 +7,7 @@ export type Entity = {
   replacement?: string;
 };
 export type Share = {
+  folder_id: number | null;
   filename: string;
   recipient: string;
   purpose: string;
@@ -26,7 +27,27 @@ export type Finding = {
   page: number;
   boxes: number[][];
 };
+export type Folder = {
+  id: number;
+  name: string;
+  purpose: string;
+  recipient_type: string;
+  created_at: string;
+  threshold: number;
+  risk: number;
+  documents: {
+    document_id: number;
+    filename: string;
+    upload: number;
+    saved: number | null;
+    created_at: string;
+    draft: string | null;
+    disclosure_id: number | null;
+  }[];
+};
 export type Draft = {
+  folder_id: number;
+  folder: Folder;
   id: string;
   filename: string;
   link: { matched: boolean; confidence: number; reason: string };
@@ -43,6 +64,7 @@ export type Draft = {
 };
 type Risk = { score: number; k: number; explanation: string };
 export type Plan = {
+  warnings: string[];
   before: { document: Risk; cumulative: Risk; previous: Risk };
   after: Risk;
   changed: number[];
@@ -52,6 +74,7 @@ export type Plan = {
   explanation: string;
 };
 export type Audit = {
+  folder_id: number | null;
   action: string;
   timestamp: string;
   disclosure_id: number | null;

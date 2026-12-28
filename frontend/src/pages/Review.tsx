@@ -15,7 +15,8 @@ export function Review({
   done: () => void;
 }) {
   const [actions, setActions] = useState(draft.actions),
-    [threshold, setThreshold] = useState(32),
+    [threshold, setThreshold] = useState(draft.folder.threshold),
+    [cross, setCross] = useState(false),
     [result, setResult] = useState(plan);
   const [page, setPage] = useState(0),
     [focus, setFocus] = useState(-1),
@@ -24,14 +25,14 @@ export function Review({
   const [pending, setPending] = useState(false),
     [error, setError] = useState("");
   const [recipient, setRecipient] = useState(""),
-    [purpose, setPurpose] = useState("");
+    [purpose] = useState(draft.folder.purpose);
   const path = "drafts/" + draft.id,
     p = draft.analysis.pages[page],
     fields = draft.analysis.findings;
   const score = result.before.cumulative.score,
     txt = draft.filename.toLowerCase().endsWith(".txt"),
     pdf = draft.filename.toLowerCase().endsWith(".pdf");
-  const body = { actions, threshold };
+  const body = { actions, threshold, include_other_folders: cross };
   useEffect(() => {
     let active = true;
     setPreview("");
@@ -39,7 +40,11 @@ export function Review({
     setError("");
     const timer = setTimeout(
       () =>
-        api<Plan>(path + "/review", { actions, threshold })
+        api<Plan>(path + "/review", {
+          actions,
+          threshold,
+          include_other_folders: cross,
+        })
           .then((r) => {
             if (active) setResult(r);
           })
@@ -55,7 +60,7 @@ export function Review({
       active = false;
       clearTimeout(timer);
     };
-  }, [actions, threshold]);
+  }, [actions, threshold, cross]);
   useEffect(
     () => () => {
       if (preview) URL.revokeObjectURL(preview);
@@ -275,12 +280,32 @@ export function Review({
               <input
                 type="range"
                 min="0"
-                max="100"
+                max={draft.folder.threshold}
                 value={threshold}
                 disabled={working}
                 onChange={(e) => setThreshold(+e.target.value)}
               />
             </label>
+            <p>Folder · {draft.folder.name}</p>
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={cross}
+                disabled={working}
+                onChange={(e) => setCross(e.target.checked)}
+              />
+              Include other folders in risk check
+            </label>
+            {cross && !pending && (
+              <p role="status" style={{ color: "var(--gold)" }}>
+                {result.warnings.length
+                  ? draft.folder.name +
+                    " + " +
+                    result.warnings.join(" + ") +
+                    " may identify the same person. Combined risk is shown for this check only."
+                  : "No additional name matches found."}
+              </p>
+            )}
             <details>
               <summary>Why this score?</summary>
               <p>{result.before.cumulative.explanation}</p>
@@ -383,7 +408,7 @@ export function Review({
               required
               maxLength={1000}
               value={purpose}
-              onChange={(e) => setPurpose(e.target.value)}
+              readOnly
             />
             <button
               className="primary"

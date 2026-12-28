@@ -106,13 +106,21 @@ const palette: Record<string, string> = {
   attribute: "#24ceae",
   document: "#579ffc",
 };
-export function Graph({ notify }: { notify: (s: string) => void }) {
+export function Graph({
+  notify,
+  folder,
+  mini = false,
+}: {
+  folder: number;
+  mini?: boolean;
+  notify: (s: string) => void;
+}) {
   const [data, setData] = useState<GraphData>({ nodes: [], links: [] }),
     [step, setStep] = useState(0),
     [width, setWidth] = useState(500);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    api<GraphData>("graph")
+    api<GraphData>(folder ? "folders/" + folder + "/graph" : "graph")
       .then((g) => {
         setData(g);
         setStep(Math.max(0, ...g.nodes.map((n) => n.step)));
@@ -143,13 +151,14 @@ export function Graph({ notify }: { notify: (s: string) => void }) {
         </div>
       </div>
       <p>
-        Drag to rearrange, scroll to zoom. Only recorded disclosures are shown.
+        Drag to rearrange, scroll to zoom.{" "}
+        {folder ? "Includes pending uploads." : "Saved disclosures only."}
       </p>
       <div ref={ref} className="graph">
         {max ? (
           <ForceGraph
             width={width}
-            height={455}
+            height={mini ? 190 : 455}
             graphData={{ nodes, links }}
             nodeLabel={(n) => n.label.replaceAll("<", "&lt;")}
             linkColor={() => "#6575a0"}
@@ -173,10 +182,10 @@ export function Graph({ notify }: { notify: (s: string) => void }) {
       </div>
       {!!max && (
         <label>
-          Timeline · through disclosure #{step}
+          Timeline · through document #{step}
           <input
             type="range"
-            min="1"
+            min={Math.min(...data.nodes.map((n) => n.step))}
             max={max}
             value={step}
             onChange={(e) => setStep(+e.target.value)}

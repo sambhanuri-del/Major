@@ -695,3 +695,72 @@ code {
     font-size: 13px;
   }
 }
+.folderGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(265px, 100%), 1fr));
+  gap: 16px;
+}
+.folderGrid:empty {
+  display: none;
+}
+.caseTile {
+  display: block;
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px;
+}
+.caseTile h3 {
+  margin-top: 12px;
+}
+.caseTile .row:last-child {
+  font-size: 12px;
+  color: var(--muted);
+}
+.track {
+  height: 5px;
+  background: var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 14px 0 10px;
+}
+.track div {
+  height: 100%;
+}
+.folderForm {
+  max-width: 620px;
+}
+.folderForm input,
+.folderForm select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+}
+.ring,
+.ring div {
+  display: grid;
+  place-content: center;
+  text-align: center;
+  border-radius: 50%;
+}
+.ring {
+  width: 106px;
+  height: 106px;
+}
+.ring div {
+  width: 90px;
+  height: 90px;
+  background: var(--card);
+  font-size: 12px;
+}
+.ring b {
+  font-size: 24px;
+}
+.drop:has(input:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

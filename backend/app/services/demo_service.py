@@ -9,7 +9,7 @@ def documents() -> list[tuple[str, bytes]]:
     files = []
     for title, name, field, body in [
         ("Hospital letter", "Ravi Kumar Reddy", "Age: 34", "The patient attended a routine checkup."),
-        ("Job reference", "R. K. Reddy", "Occupation: Accountant", "This letter confirms the role held by the employee."),
+        ("Job reference", "R. K. Reddy", "Occupation: Accountant", "Employer: Northwind Labs"),
     ]:
         with pdf.open() as doc:
             page = doc.new_page(width=480, height=340)
